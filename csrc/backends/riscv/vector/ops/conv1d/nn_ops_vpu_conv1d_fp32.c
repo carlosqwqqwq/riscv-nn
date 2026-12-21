@@ -105,6 +105,42 @@ void conv1d_fp32_vpu_nobranch_m8(NNModule *layer, void *input, void *output)
         safe_free(padded_input);
 }
 
+#define DEFINE_CONV1D_FP32_IM2COL_TAIL(LMUL)                                                      \
+static void conv1d_fp32_vpu_im2col_tail_m##LMUL(const NNModule *layer, const float *input_f32,    \
+                                                float *output_f32, int start_pos)                 \
+{                                                                                                 \
+    int outW = layer->outputShape.W;                                                              \
+    int outC = layer->outputShape.C;                                                              \
+    int cols = layer->params.conv.filterSize * layer->inputShape.C;                               \
+    const float *bias_f32 = (const float *)layer->params.conv.bias;                               \
+    const float *weight_buffer = (const float *)layer->params.conv.weights_rvv;                   \
+    activate_store_chunk_kernel_f32m##LMUL##_t act_kernel =                                       \
+        select_activate_store_chunk_kernel_f32m##LMUL(layer->activation);                         \
+    for (int pos = start_pos; pos < outW; ++pos) {                                                \
+        const float *input_row = &input_f32[pos * cols];                                          \
+        for (int oc = 0; oc < outC; ) {                                                           \
+            size_t vl = __riscv_vsetvl_e32m##LMUL(outC - oc);                                     \
+            vfloat32m##LMUL##_t vacc = __riscv_vle32_v_f32m##LMUL(&bias_f32[oc], vl);             \
+            for (int col_idx = 0; col_idx < cols; ++col_idx) {                                    \
+                float inval = input_row[col_idx];                                                 \
+                if (inval == 0.0f) {                                                              \
+                    continue;                                                                     \
+                }                                                                                 \
+                const float *wt = &weight_buffer[col_idx * outC + oc];                            \
+                vfloat32m##LMUL##_t vwt = __riscv_vle32_v_f32m##LMUL(wt, vl);                     \
+                vacc = __riscv_vfmacc_vf_f32m##LMUL(vacc, inval, vwt, vl);                        \
+            }                                                                                     \
+            act_kernel(vacc, &output_f32[pos * outC + oc], vl);                                   \
+            oc += (int)vl;                                                                        \
+        }                                                                                         \
+    }                                                                                             \
+}
+
+DEFINE_CONV1D_FP32_IM2COL_TAIL(8)
+DEFINE_CONV1D_FP32_IM2COL_TAIL(4)
+DEFINE_CONV1D_FP32_IM2COL_TAIL(2)
+#undef DEFINE_CONV1D_FP32_IM2COL_TAIL
+
 void conv1d_fp32_vpu_im2col_m8(NNModule *layer, void *input, void *output)
 {
     void *im2col_input = input_im2col_create_nhwc_1d(layer, input);
@@ -179,7 +215,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_m8(NNModule *layer, void *input, void *out
     activate_store_chunk_kernel_f32m8_t act_kernel =
         select_activate_store_chunk_kernel_f32m8(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
 
@@ -211,6 +248,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_m8(NNModule *layer, void *input, void *out
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m8(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -233,7 +274,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_4_m8(NNModule *layer, void *input, void *out
     activate_store_chunk_kernel_f32m8_t act_kernel =
         select_activate_store_chunk_kernel_f32m8(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 4) {
+    int pos = 0;
+    for (; pos + 3 < outW; pos += 4) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
         const float *row2 = &input_f32[(pos + 2) * cols];
@@ -280,6 +322,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_4_m8(NNModule *layer, void *input, void *out
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m8(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -302,7 +348,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_8_m8(NNModule *layer, void *input, void *out
     activate_store_chunk_kernel_f32m8_t act_kernel =
         select_activate_store_chunk_kernel_f32m8(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 8) {
+    int pos = 0;
+    for (; pos + 7 < outW; pos += 8) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
         const float *row2 = &input_f32[(pos + 2) * cols];
@@ -379,6 +426,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_8_m8(NNModule *layer, void *input, void *out
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m8(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -401,7 +452,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll2_m8(NNModule *layer, void *input, v
     activate_store_chunk_kernel_f32m8_t act_kernel =
         select_activate_store_chunk_kernel_f32m8(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
 
@@ -466,6 +518,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll2_m8(NNModule *layer, void *input, v
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m8(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -488,7 +544,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll4_m8(NNModule *layer, void *input, v
     activate_store_chunk_kernel_f32m8_t act_kernel =
         select_activate_store_chunk_kernel_f32m8(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
 
@@ -559,6 +616,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll4_m8(NNModule *layer, void *input, v
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m8(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -581,7 +642,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll8_m8(NNModule *layer, void *input, v
     activate_store_chunk_kernel_f32m8_t act_kernel =
         select_activate_store_chunk_kernel_f32m8(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
 
@@ -688,6 +750,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll8_m8(NNModule *layer, void *input, v
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m8(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -710,7 +776,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll2_acc2_m8(NNModule *layer, void *inp
     activate_store_chunk_kernel_f32m8_t act_kernel =
         select_activate_store_chunk_kernel_f32m8(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
 
@@ -803,6 +870,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll2_acc2_m8(NNModule *layer, void *inp
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m8(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -825,7 +896,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll4_acc2_m8(NNModule *layer, void *inp
     activate_store_chunk_kernel_f32m8_t act_kernel =
         select_activate_store_chunk_kernel_f32m8(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
 
@@ -945,6 +1017,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll4_acc2_m8(NNModule *layer, void *inp
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m8(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -967,7 +1043,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll8_acc2_m8(NNModule *layer, void *inp
     activate_store_chunk_kernel_f32m8_t act_kernel =
         select_activate_store_chunk_kernel_f32m8(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
 
@@ -1071,6 +1148,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll8_acc2_m8(NNModule *layer, void *inp
             }
             oc = cursor;
         }
+    }
+
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m8(layer, input_f32, output_f32, pos);
     }
 
     safe_free(im2col_input);
@@ -1202,7 +1283,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_m4(NNModule *layer, void *input, void *out
     activate_store_chunk_kernel_f32m4_t act_kernel =
         select_activate_store_chunk_kernel_f32m4(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *input_row0 = &input_f32[pos * cols];
         const float *input_row1 = &input_f32[(pos + 1) * cols];
 
@@ -1234,6 +1316,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_m4(NNModule *layer, void *input, void *out
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m4(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -1256,7 +1342,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_4_m4(NNModule *layer, void *input, void *out
     activate_store_chunk_kernel_f32m4_t act_kernel =
         select_activate_store_chunk_kernel_f32m4(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 4) {
+    int pos = 0;
+    for (; pos + 3 < outW; pos += 4) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
         const float *row2 = &input_f32[(pos + 2) * cols];
@@ -1303,6 +1390,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_4_m4(NNModule *layer, void *input, void *out
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m4(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -1325,7 +1416,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_8_m4(NNModule *layer, void *input, void *out
     activate_store_chunk_kernel_f32m4_t act_kernel =
         select_activate_store_chunk_kernel_f32m4(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 8) {
+    int pos = 0;
+    for (; pos + 7 < outW; pos += 8) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
         const float *row2 = &input_f32[(pos + 2) * cols];
@@ -1402,6 +1494,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_8_m4(NNModule *layer, void *input, void *out
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m4(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -1423,7 +1519,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll2_m4(NNModule *layer, void *input, v
     activate_store_chunk_kernel_f32m4_t act_kernel =
         select_activate_store_chunk_kernel_f32m4(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
         for (int oc = 0; oc < outC; ) {
@@ -1455,6 +1552,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll2_m4(NNModule *layer, void *input, v
             act_kernel(vacc1, &output_f32[(pos + 1) * outC + oc], vl);
             oc += (int)vl;
         }
+    }
+
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m4(layer, input_f32, output_f32, pos);
     }
 
     safe_free(im2col_input);
@@ -1478,7 +1579,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll4_m4(NNModule *layer, void *input, v
     activate_store_chunk_kernel_f32m4_t act_kernel =
         select_activate_store_chunk_kernel_f32m4(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
         for (int oc = 0; oc < outC; ) {
@@ -1512,6 +1614,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll4_m4(NNModule *layer, void *input, v
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m4(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -1533,7 +1639,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll8_m4(NNModule *layer, void *input, v
     activate_store_chunk_kernel_f32m4_t act_kernel =
         select_activate_store_chunk_kernel_f32m4(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
         for (int oc = 0; oc < outC; ) {
@@ -1567,6 +1674,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll8_m4(NNModule *layer, void *input, v
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m4(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -1588,7 +1699,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll2_acc2_m4(NNModule *layer, void *inp
     activate_store_chunk_kernel_f32m4_t act_kernel =
         select_activate_store_chunk_kernel_f32m4(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
         int oc = 0;
@@ -1657,6 +1769,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll2_acc2_m4(NNModule *layer, void *inp
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m4(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -1678,7 +1794,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll4_acc2_m4(NNModule *layer, void *inp
     activate_store_chunk_kernel_f32m4_t act_kernel =
         select_activate_store_chunk_kernel_f32m4(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
         int oc = 0;
@@ -1747,6 +1864,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll4_acc2_m4(NNModule *layer, void *inp
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m4(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -1768,7 +1889,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll8_acc2_m4(NNModule *layer, void *inp
     activate_store_chunk_kernel_f32m4_t act_kernel =
         select_activate_store_chunk_kernel_f32m4(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
         int oc = 0;
@@ -1835,6 +1957,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll8_acc2_m4(NNModule *layer, void *inp
             }
             oc = cursor;
         }
+    }
+
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m4(layer, input_f32, output_f32, pos);
     }
 
     safe_free(im2col_input);
@@ -7018,7 +7144,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_m2(NNModule *layer, void *input, void *out
     activate_store_chunk_kernel_f32m2_t act_kernel =
         select_activate_store_chunk_kernel_f32m2(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
 
@@ -7050,6 +7177,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_m2(NNModule *layer, void *input, void *out
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m2(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -7072,7 +7203,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_4_m2(NNModule *layer, void *input, void *out
     activate_store_chunk_kernel_f32m2_t act_kernel =
         select_activate_store_chunk_kernel_f32m2(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 4) {
+    int pos = 0;
+    for (; pos + 3 < outW; pos += 4) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
         const float *row2 = &input_f32[(pos + 2) * cols];
@@ -7119,6 +7251,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_4_m2(NNModule *layer, void *input, void *out
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m2(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -7141,7 +7277,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_8_m2(NNModule *layer, void *input, void *out
     activate_store_chunk_kernel_f32m2_t act_kernel =
         select_activate_store_chunk_kernel_f32m2(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 8) {
+    int pos = 0;
+    for (; pos + 7 < outW; pos += 8) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
         const float *row2 = &input_f32[(pos + 2) * cols];
@@ -7218,6 +7355,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_8_m2(NNModule *layer, void *input, void *out
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m2(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -7239,7 +7380,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll2_m2(NNModule *layer, void *input, v
     activate_store_chunk_kernel_f32m2_t act_kernel =
         select_activate_store_chunk_kernel_f32m2(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
         for (int oc = 0; oc < outC; ) {
@@ -7271,6 +7413,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll2_m2(NNModule *layer, void *input, v
             act_kernel(vacc1, &output_f32[(pos + 1) * outC + oc], vl);
             oc += (int)vl;
         }
+    }
+
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m2(layer, input_f32, output_f32, pos);
     }
 
     safe_free(im2col_input);
@@ -7294,7 +7440,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll4_m2(NNModule *layer, void *input, v
     activate_store_chunk_kernel_f32m2_t act_kernel =
         select_activate_store_chunk_kernel_f32m2(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
         for (int oc = 0; oc < outC; ) {
@@ -7328,6 +7475,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll4_m2(NNModule *layer, void *input, v
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m2(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -7349,7 +7500,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll8_m2(NNModule *layer, void *input, v
     activate_store_chunk_kernel_f32m2_t act_kernel =
         select_activate_store_chunk_kernel_f32m2(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
         for (int oc = 0; oc < outC; ) {
@@ -7383,6 +7535,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll8_m2(NNModule *layer, void *input, v
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m2(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -7404,7 +7560,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll2_acc2_m2(NNModule *layer, void *inp
     activate_store_chunk_kernel_f32m2_t act_kernel =
         select_activate_store_chunk_kernel_f32m2(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
         int oc = 0;
@@ -7473,6 +7630,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll2_acc2_m2(NNModule *layer, void *inp
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m2(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -7494,7 +7655,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll4_acc2_m2(NNModule *layer, void *inp
     activate_store_chunk_kernel_f32m2_t act_kernel =
         select_activate_store_chunk_kernel_f32m2(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
         int oc = 0;
@@ -7563,6 +7725,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll4_acc2_m2(NNModule *layer, void *inp
         }
     }
 
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m2(layer, input_f32, output_f32, pos);
+    }
+
     safe_free(im2col_input);
 }
 
@@ -7584,7 +7750,8 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll8_acc2_m2(NNModule *layer, void *inp
     activate_store_chunk_kernel_f32m2_t act_kernel =
         select_activate_store_chunk_kernel_f32m2(layer->activation);
 
-    for (int pos = 0; pos < outW; pos += 2) {
+    int pos = 0;
+    for (; pos + 1 < outW; pos += 2) {
         const float *row0 = &input_f32[pos * cols];
         const float *row1 = &input_f32[(pos + 1) * cols];
         int oc = 0;
@@ -7651,6 +7818,10 @@ void conv1d_fp32_vpu_im2col_reuse_w_2_unroll8_acc2_m2(NNModule *layer, void *inp
             }
             oc = cursor;
         }
+    }
+
+    if (pos < outW) {
+        conv1d_fp32_vpu_im2col_tail_m2(layer, input_f32, output_f32, pos);
     }
 
     safe_free(im2col_input);
